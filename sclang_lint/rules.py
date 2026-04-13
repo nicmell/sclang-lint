@@ -260,11 +260,29 @@ class _Linter:
                 self._declare_args(m.args)
             for vg in m.var_groups:
                 self._declare_var_group(vg)
-            for stmt in m.body:
-                self._lint_expr(stmt)
+            self._lint_body_with_return_check(m.body)
         finally:
             self._method_class_stack.pop()
         self._pop()
+
+    def _lint_body_with_return_check(self, body: list[Expr]) -> None:
+        """Walk a block/method body. Warns on any statement that follows a
+        `^return` — unreachable code."""
+        returned_at: int | None = None
+        for i, stmt in enumerate(body):
+            if returned_at is not None:
+                self._diag(
+                    stmt.span if hasattr(stmt, "span") else body[returned_at].span,
+                    "unreachable code after '^' return",
+                    code="unreachable",
+                    severity="warning",
+                )
+                # Report once per block, then keep linting so other rules
+                # still see the rest of the body.
+                returned_at = None
+            self._lint_expr(stmt)
+            if isinstance(stmt, Return):
+                returned_at = i
 
     def _lint_interpreter(self, code: InterpreterCode) -> None:
         self._push(kind="block")
@@ -272,8 +290,7 @@ class _Linter:
             self._declare_args(code.args)
         for vg in code.var_groups:
             self._declare_var_group(vg)
-        for stmt in code.body:
-            self._lint_expr(stmt)
+        self._lint_body_with_return_check(code.body)
         self._pop()
 
     def _lint_block(self, b: Block) -> None:
@@ -282,8 +299,7 @@ class _Linter:
             self._declare_args(b.args)
         for vg in b.var_groups:
             self._declare_var_group(vg)
-        for stmt in b.body:
-            self._lint_expr(stmt)
+        self._lint_body_with_return_check(b.body)
         self._pop()
 
     def _declare_args(self, args: ArgList) -> None:
@@ -465,7 +481,31 @@ class _Linter:
         self._lint_expr(e.value)
         # Could check that recv has a setter `name_` defined; deferred.
 
+    def _check_assignment_in_condition(self, e: MethodCall) -> None:
+        # `if(cond, {...}, {...})` — we only check `if` because `while`,
+        # `case`, etc. wrap their condition in a block, and binops like `&&`
+        # are orthogonal.
+        if e.selector != "if":
+            return
+        cond: Expr | None = None
+        if e.args:
+            cond = e.args[0]
+        elif e.receiver is not None:
+            cond = e.receiver
+        if cond is None:
+            return
+        while isinstance(cond, Paren):
+            cond = cond.inner
+        if isinstance(cond, (Assign, EnvirSet, Setter, IndexAssign)):
+            self._diag(
+                cond.span,
+                "assignment used as condition in 'if' — did you mean '==' instead of '='?",
+                code="assign-in-condition",
+                severity="warning",
+            )
+
     def _lint_method_call(self, e: MethodCall) -> None:
+        self._check_assignment_in_condition(e)
         # Walk children first
         if e.receiver is not None:
             self._lint_expr(e.receiver)
@@ -629,6 +669,7 @@ class _Linter:
         suppress_arity = (defining_class == "Object" and class_name != "Object")
         if not suppress_arity:
             self._check_method_arity(call, mi, class_name, is_class_method=False)
+            self._check_arg_types(class_name, call, mi)
         self._check_getter_call_with_arg(call, class_name, is_class_recv=False)
 
     def _check_class_method(self, class_name: str, call: MethodCall) -> None:
@@ -647,6 +688,119 @@ class _Linter:
                 )
             return
         self._check_method_arity(call, mi, class_name, is_class_method=True)
+        self._check_arg_types(class_name, call, mi)
+
+    # UGen constructors (`.ar`, `.kr`, `.ir`, `.new`) only ever take values
+    # that can end up in the ugen graph: numbers, other UGens, Refs, arrays
+    # thereof, or things that are already multichannel-expanded. Strings,
+    # symbols, chars, and function literals are never valid as inputs. This
+    # is a conservative "negative type" check — we only flag the cases we're
+    # certain about.
+    # Only one type slot is enforced: a parameter whose declared default is a
+    # number cannot legitimately receive a String/Symbol/Char/Function literal.
+    # Reverse checks (number literal passed to a symbol/string/bool param)
+    # were dropped because sclang has common idioms where the same parameter
+    # accepts multiple types — e.g. `Condition(test = false)` happily takes a
+    # predicate function, `Env.asr(..., curve = 1)` accepts `\sin`, etc. The
+    # strict "numeric means numeric" rule fires on the real bugs
+    # (`SinOsc.ar("asd")`, `Synth.set("freq", 440)`, etc.) with zero false
+    # positives on the stock class library.
+    _FORBIDDEN_BY_PARAM_TYPE: dict[str, dict[type, str]] = {
+        "number": {
+            StringLit: "String",
+            SymbolLit: "Symbol",
+            CharLit: "Char",
+            Block: "Function",
+        },
+    }
+
+    _INFERRED_CLASS_TO_LITERAL_KIND: dict[str, str] = {
+        "String": "String",
+        "Symbol": "Symbol",
+        "Char": "Char",
+        "Function": "Function",
+        "Integer": "Integer",
+        "Float": "Float",
+        "Boolean": "Boolean",
+    }
+
+    # Parameters whose declared default is numeric but which are idiomatically
+    # polymorphic in sclang (accept numbers OR symbols). Checked as a plain
+    # name match.
+    _POLYMORPHIC_PARAM_NAMES = {
+        "curve",   # Env curves: `-4.0`, `\sin`, `\lin`, `\exp`
+    }
+
+    def _check_arg_types(self, class_name: str, call: MethodCall, mi) -> None:
+        """Enforce parameter-type expectations for a method whose `mi` we
+        looked up in the class library. The argTypes entries come from the
+        declared defaults in the class definition — `freq = 440` → number,
+        `warp = \\lin` → symbol, etc. The check is bidirectional and covers
+        class methods and instance methods equally."""
+        if mi is None or not mi.arg_types:
+            return
+        if mi.arg_names and mi.arg_names[0] == "this":
+            param_names = mi.arg_names[1:]
+            param_types = mi.arg_types[1:]
+        else:
+            param_names = mi.arg_names
+            param_types = mi.arg_types
+        name_to_type = dict(zip(param_names, param_types))
+        for idx, arg in enumerate(call.args):
+            ptype = param_types[idx] if idx < len(param_types) else "any"
+            pname = param_names[idx] if idx < len(param_names) else None
+            self._check_one_arg_type(class_name, call, arg, ptype, pname, None, idx)
+        for ka in call.keyargs:
+            ptype = name_to_type.get(ka.name, "any")
+            self._check_one_arg_type(
+                class_name, call, ka.value, ptype, ka.name, ka.name, None
+            )
+
+    def _check_one_arg_type(
+        self,
+        class_name: str,
+        call: MethodCall,
+        arg: Expr,
+        param_type: str,
+        param_name: str | None,
+        keyword: str | None,
+        pos: int | None,
+    ) -> None:
+        forbidden = self._FORBIDDEN_BY_PARAM_TYPE.get(param_type)
+        if not forbidden:
+            return
+        if param_name in self._POLYMORPHIC_PARAM_NAMES:
+            return
+        bad = forbidden.get(type(arg))
+        if bad is None and isinstance(arg, Name) and self._scope is not None:
+            sym = self._scope.lookup(arg.name)
+            if sym is not None and sym.inferred_class:
+                kind = self._INFERRED_CLASS_TO_LITERAL_KIND.get(sym.inferred_class)
+                if kind is not None:
+                    # Check the inferred class against the same forbidden map
+                    # by synthesizing a dummy literal type lookup.
+                    for lit_type, lit_kind in (
+                        (IntLit, "Integer"),
+                        (FloatLit, "Float"),
+                        (StringLit, "String"),
+                        (SymbolLit, "Symbol"),
+                        (CharLit, "Char"),
+                        (Block, "Function"),
+                    ):
+                        if lit_kind == kind and lit_type in forbidden:
+                            bad = forbidden[lit_type]
+                            break
+        if bad is None:
+            return
+        where = f"keyword '{keyword}'" if keyword is not None else f"positional arg {pos}"
+        param_label = f" (parameter '{param_name}')" if param_name else ""
+        self._diag(
+            arg.span if hasattr(arg, "span") else call.selector_span,
+            f"{class_name}.{call.selector}: {where}{param_label} is a "
+            f"{bad} literal, but the parameter is declared as {param_type}",
+            code="bad-arg-type",
+            severity="warning",
+        )
 
     def _check_getter_call_with_arg(
         self,

@@ -29,6 +29,19 @@ expect from a linter:
   - mixing `;` and `,` inside an array literal:
     `[1, 2; 3, 4]` actually evaluates to `[1, 3, 4]` in sclang and is
     almost always a typo
+  - a method call passing a String / Symbol / Char / Function literal
+    where the parameter is declared numeric — `SinOsc.ar("asd")`,
+    `Env.new([0, 1, 0], \lin)`, etc. The check consults the actual method
+    definition in the dumped class library: a parameter is only required
+    to be numeric if its declared default is a number. So
+    `SinOsc.ar("asd")` fires (`freq` defaults to `440`) but
+    `ControlSpec.new(0, 1, \exp)` and `SendReply.kr(trig, \cmdName)`
+    don't — `warp` defaults to `\lin` and `cmdName` to `'/reply'`, so the
+    library itself says those parameters accept symbols. Runs on every
+    class- and instance-method call with known metadata, not just UGens.
+  - assignment used as the condition of an `if(...)` — almost always a
+    `==`-vs-`=` typo
+  - unreachable code after a `^return` statement
 
 The medium-difficulty rules need a JSON dump of the running class library —
 generated once with `sclang` itself — because sclang has no static type
@@ -231,6 +244,9 @@ accepted, so dynamic-dispatch idioms don't pollute your diagnostics.
 | `unknown-keyword`   | warning  | keyword argument doesn't match any of the method's args |
 | `getter-called-with-arg` | warning | `recv.name(x)` where `name` is a 0-arg getter and `name_` is its setter |
 | `array-semi`        | warning  | `;` inside an array literal — only the last value survives |
+| `bad-arg-type`      | warning  | method got a String/Symbol/Char/Function literal where its declared parameter default was numeric |
+| `assign-in-condition` | warning | `if(x = 5)` — assignment used as an `if` condition, likely a typo for `==` |
+| `unreachable`       | warning  | statement appears after a `^return` in the same block and can never run |
 
 ## Repo layout
 

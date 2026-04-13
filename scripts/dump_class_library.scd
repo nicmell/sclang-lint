@@ -73,6 +73,21 @@ Class.allClasses.do { |cls, i|
         file.write("{\"name\":" ++ escapeName.value(m.name));
         file.write(",\"varArgs\":" ++ (m.varArgs == true).asString);
         file.write(",\"primitive\":" ++ (m.primitiveName.notNil and: { m.primitiveName != '' }).asString);
+        file.write(",\"argTypes\":[");
+        (m.prototypeFrame ? []).do { |v, k|
+            var tag;
+            if(v.isNil) { tag = "any" } {
+            if(v.isNumber) { tag = "number" } {
+            if(v.isKindOf(Symbol)) { tag = "symbol" } {
+            if(v.isKindOf(String)) { tag = "string" } {
+            if(v === true or: { v === false }) { tag = "bool" } {
+            if(v.isKindOf(SequenceableCollection)) { tag = "collection" } {
+                tag = "other"
+            }}}}}};
+            if(k > 0) { file.write(",") };
+            file.write(escapeName.value(tag));
+        };
+        file.write("]");
         file.write(",\"argNames\":[");
         (m.argNames ? []).do { |an, k|
             if(k > 0) { file.write(",") };
@@ -88,6 +103,21 @@ Class.allClasses.do { |cls, i|
         file.write("{\"name\":" ++ escapeName.value(m.name));
         file.write(",\"varArgs\":" ++ (m.varArgs == true).asString);
         file.write(",\"primitive\":" ++ (m.primitiveName.notNil and: { m.primitiveName != '' }).asString);
+        file.write(",\"argTypes\":[");
+        (m.prototypeFrame ? []).do { |v, k|
+            var tag;
+            if(v.isNil) { tag = "any" } {
+            if(v.isNumber) { tag = "number" } {
+            if(v.isKindOf(Symbol)) { tag = "symbol" } {
+            if(v.isKindOf(String)) { tag = "string" } {
+            if(v === true or: { v === false }) { tag = "bool" } {
+            if(v.isKindOf(SequenceableCollection)) { tag = "collection" } {
+                tag = "other"
+            }}}}}};
+            if(k > 0) { file.write(",") };
+            file.write(escapeName.value(tag));
+        };
+        file.write("]");
         file.write(",\"argNames\":[");
         (m.argNames ? []).do { |an, k|
             if(k > 0) { file.write(",") };

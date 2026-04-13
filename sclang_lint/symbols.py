@@ -17,6 +17,7 @@ class MethodInfo:
     name: str
     arg_names: list[str] = field(default_factory=list)
     arg_defaults: list[str] = field(default_factory=list)
+    arg_types: list[str] = field(default_factory=list)
     var_args: bool = False
 
 
@@ -62,6 +63,7 @@ class ClassLibrary:
                     name=m["name"],
                     arg_names=list(m.get("argNames") or []),
                     arg_defaults=list(m.get("argDefaults") or []),
+                    arg_types=list(m.get("argTypes") or []),
                     var_args=bool(m.get("varArgs", False)),
                 )
                 ci.inst_methods[mi.name] = mi
@@ -71,6 +73,7 @@ class ClassLibrary:
                     name=m["name"],
                     arg_names=list(m.get("argNames") or []),
                     arg_defaults=list(m.get("argDefaults") or []),
+                    arg_types=list(m.get("argTypes") or []),
                     var_args=bool(m.get("varArgs", False)),
                 )
                 ci.class_methods[mi.name] = mi
@@ -105,6 +108,13 @@ class ClassLibrary:
             if method in cls.class_methods:
                 return True
         return method in self._object_method_names
+
+    def is_subclass_of(self, class_name: str, ancestor: str) -> bool:
+        """True if `class_name` transitively inherits from `ancestor`."""
+        for cls in self._mro(class_name):
+            if cls.name == ancestor:
+                return True
+        return False
 
     def class_uses_dnu(self, class_name: str, is_class_side: bool) -> bool:
         """True if `class_name` (or any ancestor *except* Object) overrides
