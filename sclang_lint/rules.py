@@ -7,6 +7,7 @@ the medium-difficulty rules (unknown class, unknown method, etc).
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass, field
 
 from .ast import (
@@ -99,6 +100,15 @@ class _Linter:
         self._scope: _Scope | None = None
         # Stack of (class_name, is_class_method) for `this`/`super` inside methods
         self._method_class_stack: list[tuple[str, bool]] = []
+        # Environment variables assigned *anywhere* in this file. Collected in
+        # a pre-pass so forward references (`~foo` defined below the read)
+        # don't false-positive.
+        self._envir_assigned: set[str] = set()
+        # If True, the file uses dynamic environment manipulation (envirPut,
+        # currentEnvironment, topEnvironment, ...) and the envir-var rule is
+        # disabled for that file — we can't track assignments made through
+        # computed symbols.
+        self._envir_dynamic: bool = False
 
     # --- diagnostic helper ----------------------------------------------------
 
@@ -116,6 +126,18 @@ class _Linter:
                 code=code,
             )
         )
+
+    def _did_you_mean(self, name: str, pool) -> str:
+        """Return a ' (did you mean 'X'?)' suffix, or an empty string if no
+        close match was found. `pool` is any iterable of candidate names."""
+        # 0.6 is difflib's default and catches the common typo patterns
+        # (SImOsc → SinOsc, bsu → bus, postlm → postln). It occasionally
+        # suggests something unrelated, but a best-effort hint is better
+        # than no hint.
+        matches = difflib.get_close_matches(name, list(pool), n=1, cutoff=0.6)
+        if not matches:
+            return ""
+        return f" (did you mean '{matches[0]}'?)"
 
     # --- scope helpers --------------------------------------------------------
 
@@ -213,12 +235,60 @@ class _Linter:
     # --- entry point ----------------------------------------------------------
 
     def run(self) -> None:
+        self._collect_envir_assignments()
         for c in self.program.classes:
             self._lint_class(c)
         for ce in self.program.extensions:
             self._lint_class_ext(ce)
         if self.program.interpreter is not None:
             self._lint_interpreter(self.program.interpreter)
+
+    _DYNAMIC_ENVIR_PSEUDOVARS = {"currentEnvironment", "topEnvironment"}
+    _DYNAMIC_ENVIR_METHODS = {"envirPut", "envirGet", "use", "push", "pop"}
+
+    def _collect_envir_assignments(self) -> None:
+        """Pre-walk the whole program and record every `~name = ...` left-hand
+        side, so the `undefined-envir-var` rule can catch reads of envir
+        vars that were never assigned anywhere in the file.
+
+        Also detects dynamic environment manipulation (envirPut, push/pop,
+        references to currentEnvironment/topEnvironment); if any is found,
+        the envir-var rule is disabled for the whole file because we can't
+        track assignments made through computed symbols."""
+
+        def walk(node: object) -> None:
+            if node is None:
+                return
+            if isinstance(node, EnvirSet):
+                self._envir_assigned.add(node.name)
+            elif isinstance(node, PseudoVar):
+                if node.name in self._DYNAMIC_ENVIR_PSEUDOVARS:
+                    self._envir_dynamic = True
+            elif isinstance(node, MethodCall):
+                if node.selector in self._DYNAMIC_ENVIR_METHODS:
+                    self._envir_dynamic = True
+            if hasattr(node, "__dict__"):
+                for v in vars(node).values():
+                    if isinstance(v, list):
+                        for item in v:
+                            walk(item)
+                    elif isinstance(v, tuple):
+                        for item in v:
+                            walk(item)
+                    else:
+                        walk(v)
+
+        for c in self.program.classes:
+            for m in c.methods:
+                for stmt in m.body:
+                    walk(stmt)
+        for ce in self.program.extensions:
+            for m in ce.methods:
+                for stmt in m.body:
+                    walk(stmt)
+        if self.program.interpreter is not None:
+            for stmt in self.program.interpreter.body:
+                walk(stmt)
 
     # --- class / method walks -------------------------------------------------
 
@@ -358,6 +428,7 @@ class _Linter:
         if t is PseudoVar:
             return
         if t is EnvirGet:
+            self._lint_envir_get(e)  # type: ignore[arg-type]
             return
         if t is EnvirSet:
             self._lint_expr(e.value)  # type: ignore[attr-defined]
@@ -402,6 +473,7 @@ class _Linter:
                 self._lint_expr(x)
             return
         if t is DynDict:
+            self._check_dict_duplicate_keys(e)  # type: ignore[arg-type]
             for k, v in e.pairs:  # type: ignore[attr-defined]
                 self._lint_expr(k)
                 self._lint_expr(v)
@@ -417,6 +489,33 @@ class _Linter:
             return
 
     # --- specific node handlers ----------------------------------------------
+
+    def _lint_envir_get(self, e: EnvirGet) -> None:
+        # Inside a class method, `~foo` reads from whichever environment is
+        # active at call time — usually provided by the caller — so we can't
+        # meaningfully check it from the defining file.
+        if self._method_class_stack:
+            return
+        # If the file does dynamic env manipulation we can't track statically,
+        # suppress the check entirely for that file.
+        if self._envir_dynamic:
+            return
+        if e.name in self._envir_assigned:
+            return
+        suggestion = self._did_you_mean(e.name, self._envir_assigned)
+        # Replace the plain-name suggestion with a ~-prefixed one.
+        if suggestion:
+            suggestion = suggestion.replace("'", "'~", 1).replace(
+                "'~~", "'~", 1
+            )
+        self._diag(
+            e.name_span,
+            f"environment variable '~{e.name}' is read but never assigned "
+            f"anywhere in this file (reads of undefined envir vars return nil)"
+            + suggestion,
+            code="undefined-envir-var",
+            severity="warning",
+        )
 
     def _lint_name(self, e: Name) -> None:
         if e.name in PSEUDOVAR_NAMES:
@@ -448,9 +547,17 @@ class _Linter:
         # (Shouldn't happen in practice because classnames are uppercase.)
         if self.lib.has_class(e.name):
             return
+        # Gather visible-scope names plus class/envir pools for a suggestion.
+        pool: set[str] = set()
+        s = self._scope
+        while s is not None:
+            pool.update(s.symbols.keys())
+            s = s.parent
+        pool.update(self._envir_assigned)
+        suggestion = self._did_you_mean(e.name, pool)
         self._diag(
             e.span,
-            f"undefined variable '{e.name}'",
+            f"undefined variable '{e.name}'" + suggestion,
             code="undefined-var",
             severity="warning",
         )
@@ -459,9 +566,10 @@ class _Linter:
         if not self.lib.classes:
             return
         if not self.lib.has_class(e.name):
+            suggestion = self._did_you_mean(e.name, self.lib.classes.keys())
             self._diag(
                 e.span,
-                f"unknown class '{e.name}'",
+                f"unknown class '{e.name}'" + suggestion,
                 code="unknown-class",
                 severity="warning",
             )
@@ -480,6 +588,74 @@ class _Linter:
         self._lint_expr(e.receiver)
         self._lint_expr(e.value)
         # Could check that recv has a setter `name_` defined; deferred.
+
+    def _check_dict_duplicate_keys(self, d: DynDict) -> None:
+        """`(freq: 440, freq: 880)` — later entries silently override earlier
+        ones, which is almost always a typo. We can only check literal keys
+        (Symbol, String, Integer, etc.)."""
+        seen: dict[str, Span] = {}
+        for key, _val in d.pairs:
+            key_str: str | None = None
+            if isinstance(key, SymbolLit):
+                key_str = key.value
+            elif isinstance(key, StringLit):
+                key_str = key.value
+            elif isinstance(key, IntLit):
+                key_str = key.value
+            elif isinstance(key, FloatLit):
+                key_str = key.value
+            if key_str is None:
+                continue
+            prev = seen.get(key_str)
+            if prev is not None:
+                self._diag(
+                    key.span,
+                    f"duplicate key {key_str} in dict/event literal — "
+                    f"the earlier value at "
+                    f"{prev.start_line + 1}:{prev.start_col + 1} is overwritten",
+                    code="duplicate-dict-key",
+                    severity="warning",
+                )
+            else:
+                seen[key_str] = key.span
+
+    # Classes whose `*new` takes a flat, alternating (key, value, key, value, ...)
+    # positional argument list. Value is how many leading positional args to
+    # skip before the pairs begin — `Pbind(\k, v, \k, v)` has offset 0,
+    # `Pmono(name, \k, v, \k, v)` and `Pbindf(pattern, \k, v)` have offset 1.
+    # An odd remainder means the trailing key has no value.
+    _PAIR_LIST_CLASSES: dict[str, int] = {
+        "Pbind": 0,
+        "Pmono": 1,
+        "PmonoArtic": 1,
+        "Pbindf": 1,
+    }
+
+    def _check_pair_list_call(self, e: MethodCall) -> None:
+        if not isinstance(e.receiver, ClassName):
+            return
+        offset = self._PAIR_LIST_CLASSES.get(e.receiver.name)
+        if offset is None:
+            return
+        if e.selector != "new":
+            return
+        if e.keyargs:
+            return  # caller is using kwargs, not positional pairs
+        if e.has_splat:
+            return  # `Pbind(*pairs)` — real arity unknown at lint time
+        pair_args = len(e.args) - offset
+        if pair_args <= 0:
+            return
+        if pair_args % 2 == 1:
+            last = e.args[-1]
+            self._diag(
+                last.span if hasattr(last, "span") else e.selector_span,
+                f"{e.receiver.name}.new takes alternating (key, value) pairs "
+                f"but was given an odd number of pair arguments "
+                f"({pair_args}) — the trailing key has no value",
+                code="pair-list-odd",
+                severity="warning",
+            )
 
     def _check_assignment_in_condition(self, e: MethodCall) -> None:
         # `if(cond, {...}, {...})` — we only check `if` because `while`,
@@ -506,6 +682,7 @@ class _Linter:
 
     def _lint_method_call(self, e: MethodCall) -> None:
         self._check_assignment_in_condition(e)
+        self._check_pair_list_call(e)
         # Walk children first
         if e.receiver is not None:
             self._lint_expr(e.receiver)
@@ -644,9 +821,16 @@ class _Linter:
         if self.lib.class_uses_dnu(class_name, is_class_side=is_class_recv):
             return
         side = "class" if is_class_recv else "instance"
+        # Suggest similar methods that DO exist on this class's MRO.
+        pool: set[str] = set()
+        for cls in self.lib._mro(class_name):  # type: ignore[attr-defined]
+            if is_class_recv:
+                pool.update(cls.class_methods.keys())
+            pool.update(cls.inst_methods.keys())
+        suggestion = self._did_you_mean(method, pool)
         self._diag(
             span,
-            f"no method '{method}' on {side} of {class_name}",
+            f"no method '{method}' on {side} of {class_name}" + suggestion,
             code="unknown-method",
             severity="warning",
         )
@@ -846,6 +1030,8 @@ class _Linter:
         # e.g. setters produced from `var <>foo;`). We have no reliable
         # parameter info so we skip arity + keyword checks entirely.
         if not mi.arg_names:
+            return
+        if call.has_splat:
             return
         # First arg is `this`; user-supplied positional args correspond to the
         # remaining parameters.

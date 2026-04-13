@@ -225,6 +225,9 @@ class MethodCall:
     span: Span
     # how it was written; affects rules (esp. `name(...)` vs `recv.name(...)`)
     implicit_receiver: bool = False
+    # True if any positional arg was splatted (`*arr`). Arity / pair-list
+    # checks become meaningless in that case.
+    has_splat: bool = False
 
 
 @dataclass

@@ -13,6 +13,11 @@ expect from a linter:
   - `var` declarations that appear after the first statement of a block
     (sclang requires them at the top)
   - reads of locals that have never been assigned
+  - reads of environment variables (`~foo`) that are never assigned
+    anywhere in the file — catches the common nil-from-undefined-envir-var
+    bug. Automatically disabled for files that do dynamic env manipulation
+    (`envirPut`, `currentEnvironment.put`, ...) since those can't be
+    tracked statically
   - `^` returns and assignment targets that don't make sense
   - all the syntax errors the parser catches
 
@@ -42,6 +47,15 @@ expect from a linter:
   - assignment used as the condition of an `if(...)` — almost always a
     `==`-vs-`=` typo
   - unreachable code after a `^return` statement
+  - duplicate keys in dict / event literals:
+    `(freq: 440, freq: 880)` silently drops the first value
+  - `Pbind` / `Pmono` / `Pbindf` called with an odd number of positional
+    key-value arguments (handles the fact that `Pmono` and `Pbindf`
+    take a leading non-pair arg; splat calls like `Pbind(*pairs)` are
+    correctly ignored)
+  - every "unknown / undefined" warning now comes with a "did you mean?"
+    suggestion — unknown class, unknown method, undefined variable,
+    undefined environment variable
 
 The medium-difficulty rules need a JSON dump of the running class library —
 generated once with `sclang` itself — because sclang has no static type
@@ -238,6 +252,7 @@ accepted, so dynamic-dispatch idioms don't pollute your diagnostics.
 | `shadowed`          | warning  | a name shadows the same name in an outer scope          |
 | `read-before-write` | warning  | local read before being assigned                         |
 | `undefined-var`     | warning  | bare name in interpreter/top-level context that isn't declared anywhere (and isn't one of `a`..`z`) |
+| `undefined-envir-var` | warning | `~name` read but never assigned anywhere in the file — would return nil at runtime |
 | `unknown-class`     | warning  | class name not in the dumped library                    |
 | `unknown-method`    | warning  | method missing on a statically-known receiver class      |
 | `bad-arity`         | warning  | too many positional arguments to a known method         |
@@ -247,6 +262,8 @@ accepted, so dynamic-dispatch idioms don't pollute your diagnostics.
 | `bad-arg-type`      | warning  | method got a String/Symbol/Char/Function literal where its declared parameter default was numeric |
 | `assign-in-condition` | warning | `if(x = 5)` — assignment used as an `if` condition, likely a typo for `==` |
 | `unreachable`       | warning  | statement appears after a `^return` in the same block and can never run |
+| `duplicate-dict-key` | warning | the same key appears twice in a `(key: val, ...)` literal |
+| `pair-list-odd`     | warning  | `Pbind` / `Pmono` / `Pbindf` / `PmonoArtic` called with an odd number of (key, value) positional arguments |
 
 ## Repo layout
 

@@ -871,7 +871,7 @@ class Parser:
         if t.kind == TK.LPAREN:
             # expr.(args) -> `value` call
             self.pos += 1
-            args, keyargs = self._parse_call_args_until(TK.RPAREN)
+            args, keyargs, has_splat = self._parse_call_args_until(TK.RPAREN)
             self._expect(TK.RPAREN, "')'")
             blocks = self._parse_trailing_blocks()
             return MethodCall(
@@ -883,6 +883,7 @@ class Parser:
                     self.tokens[self.pos - 1].end_line if self.pos > 0 else t.end_line,
                     self.tokens[self.pos - 1].end_col if self.pos > 0 else t.end_col,
                 ),
+                has_splat=has_splat,
             )
         if t.kind == TK.LBRACK:
             # expr.[args]
@@ -906,7 +907,7 @@ class Parser:
         # call-with-parens?
         if self._at(TK.LPAREN):
             self.pos += 1
-            args, keyargs = self._parse_call_args_until(TK.RPAREN)
+            args, keyargs, has_splat = self._parse_call_args_until(TK.RPAREN)
             self._expect(TK.RPAREN, "')'")
             blocks = self._parse_trailing_blocks()
             return MethodCall(
@@ -918,6 +919,7 @@ class Parser:
                     self.tokens[self.pos - 1].end_line,
                     self.tokens[self.pos - 1].end_col,
                 ),
+                has_splat=has_splat,
             )
         # bare `recv.name` getter; may have trailing block
         blocks = self._parse_trailing_blocks()
@@ -1304,7 +1306,7 @@ class Parser:
         # `Class(args)` -> Class.new(args)
         if self._at(TK.LPAREN):
             self.pos += 1
-            args, keyargs = self._parse_call_args_until(TK.RPAREN)
+            args, keyargs, has_splat = self._parse_call_args_until(TK.RPAREN)
             self._expect(TK.RPAREN, "')'")
             blocks = self._parse_trailing_blocks()
             return MethodCall(
@@ -1313,6 +1315,7 @@ class Parser:
                 args=args, keyargs=keyargs, trailing_blocks=blocks,
                 span=self._span_from(start),
                 implicit_receiver=False,
+                has_splat=has_splat,
             )
         # `Class { block }` -> Class.new with block arg
         if self._at(TK.LCURLY) or self._at(TK.HASHCURLY):
@@ -1334,7 +1337,7 @@ class Parser:
         # `name(args)` -> implicit-receiver call
         if self._at(TK.LPAREN):
             self.pos += 1
-            args, keyargs = self._parse_call_args_until(TK.RPAREN)
+            args, keyargs, has_splat = self._parse_call_args_until(TK.RPAREN)
             self._expect(TK.RPAREN, "')'")
             blocks = self._parse_trailing_blocks()
             return MethodCall(
@@ -1343,6 +1346,7 @@ class Parser:
                 args=args, keyargs=keyargs, trailing_blocks=blocks,
                 span=self._span_from(start),
                 implicit_receiver=True,
+                has_splat=has_splat,
             )
         # `name { block } { block }` -> implicit-receiver call with block args
         if self._at(TK.LCURLY) or self._at(TK.HASHCURLY):
@@ -1360,11 +1364,14 @@ class Parser:
 
     # --- call arg parsing ----------------------------------------------------
 
-    def _parse_call_args_until(self, ender: TK) -> tuple[list[Expr], list[KeyArg]]:
+    def _parse_call_args_until(
+        self, ender: TK
+    ) -> tuple[list[Expr], list[KeyArg], bool]:
         args: list[Expr] = []
         keyargs: list[KeyArg] = []
+        has_splat = False
         if self._at(ender):
-            return args, keyargs
+            return args, keyargs, has_splat
         while True:
             if self._at(TK.KEYBINOP):
                 kt = self._cur()
@@ -1378,6 +1385,7 @@ class Parser:
             elif self._at(TK.BINOP) and self._cur().value == "*":
                 # `*list` splat
                 self.pos += 1
+                has_splat = True
                 args.append(self._parse_exprseq_value())
             else:
                 args.append(self._parse_exprseq_value())
@@ -1385,7 +1393,7 @@ class Parser:
                 break
             if self._at(ender):
                 break
-        return args, keyargs
+        return args, keyargs, has_splat
 
     def _parse_exprseq_value(self) -> Expr:
         """Parse an `exprseq`: one or more `;`-separated exprs. Returns the
