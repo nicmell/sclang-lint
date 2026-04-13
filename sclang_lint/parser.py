@@ -865,6 +865,26 @@ class Parser:
             # `expr.value({ ... })` semantically; we don't attempt that here.
             return e
 
+    def _is_new_toplevel_unit(self, prev_end_line: int) -> bool:
+        """Heuristic: a `(` or `{` at column 0 separated from the previous
+        token by a **blank line** is the start of a new top-level `.scd`
+        evaluation unit, not a continuation of the preceding call. This
+        matches the idiomatic sclang convention where each `( ... )` block
+        is left-flush *and* padded with an empty line so you can
+        select-and-eval it.
+
+        The blank-line requirement (line gap ≥ 2) is what distinguishes
+        `s.boot\\n\\n( var f; ... )` — two separate top-level evaluation
+        units — from `inf.do\\n{ ... }` — a single method call whose block
+        argument happens to live on the next line.
+        """
+        t = self._cur()
+        if t.kind not in (TK.LPAREN, TK.LCURLY, TK.HASHCURLY):
+            return False
+        if t.col != 0:
+            return False
+        return t.line > prev_end_line + 1
+
     def _parse_dot_postfix(self, recv: Expr) -> Expr:
         self.pos += 1  # eat '.'
         t = self._cur()
@@ -904,8 +924,9 @@ class Parser:
             return recv
         name_tok = t
         self.pos += 1
-        # call-with-parens?
-        if self._at(TK.LPAREN):
+        # call-with-parens? But a `(` at col 0 on a later line is the start
+        # of a new top-level block, not arguments to this call.
+        if self._at(TK.LPAREN) and not self._is_new_toplevel_unit(name_tok.end_line):
             self.pos += 1
             args, keyargs, has_splat = self._parse_call_args_until(TK.RPAREN)
             self._expect(TK.RPAREN, "')'")
@@ -921,8 +942,11 @@ class Parser:
                 ),
                 has_splat=has_splat,
             )
-        # bare `recv.name` getter; may have trailing block
-        blocks = self._parse_trailing_blocks()
+        # bare `recv.name` getter; may have trailing block — but a `{` at
+        # col 0 on a later line is a new top-level unit.
+        blocks: list[Block] = []
+        if not self._is_new_toplevel_unit(name_tok.end_line):
+            blocks = self._parse_trailing_blocks()
         end_l = name_tok.end_line
         end_c = name_tok.end_col
         if blocks:
@@ -1334,8 +1358,9 @@ class Parser:
         nt = self._cur()
         self.pos += 1
         name = nt.value
-        # `name(args)` -> implicit-receiver call
-        if self._at(TK.LPAREN):
+        # `name(args)` -> implicit-receiver call. But a `(` at col 0 on a
+        # later line is the start of a new top-level block.
+        if self._at(TK.LPAREN) and not self._is_new_toplevel_unit(nt.end_line):
             self.pos += 1
             args, keyargs, has_splat = self._parse_call_args_until(TK.RPAREN)
             self._expect(TK.RPAREN, "')'")
@@ -1349,7 +1374,7 @@ class Parser:
                 has_splat=has_splat,
             )
         # `name { block } { block }` -> implicit-receiver call with block args
-        if self._at(TK.LCURLY) or self._at(TK.HASHCURLY):
+        if (self._at(TK.LCURLY) or self._at(TK.HASHCURLY)) and not self._is_new_toplevel_unit(nt.end_line):
             blocks = self._parse_trailing_blocks()
             return MethodCall(
                 receiver=None, selector=name,
