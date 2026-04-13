@@ -262,4 +262,3 @@ sclang_lint/
 scripts/
   dump_class_library.scd  — generates the class library JSON
 ```
-# sclang-lint
