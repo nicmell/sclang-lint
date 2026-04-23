@@ -6,60 +6,62 @@ It hand-rolls a lexer + parser for sclang (no sclang process needed at lint
 time), walks the AST, and emits diagnostics for the kinds of bugs you'd
 expect from a linter:
 
-- **Easy rules** — pure AST/scope analysis:
-  - unused locals and arguments
-  - unused/shadowed variables
-  - duplicate `var` / `arg` declarations within the same scope
-  - `var` declarations that appear after the first statement of a block
-    (sclang requires them at the top)
-  - reads of locals that have never been assigned
-  - reads of environment variables (`~foo`) that are never assigned
-    anywhere in the file — catches the common nil-from-undefined-envir-var
-    bug. Automatically disabled for files that do dynamic env manipulation
-    (`envirPut`, `currentEnvironment.put`, ...) since those can't be
-    tracked statically
-  - `^` returns and assignment targets that don't make sense
-  - all the syntax errors the parser catches
+- all the syntax errors the parser catches
+- unused locals and arguments
+- shadowed variables (a name declared in an inner scope that hides the
+  same name in an outer one)
+- duplicate `var` / `arg` declarations within the same scope
+- `var` declarations that appear after the first statement of a block
+  (sclang requires them at the top)
+- reads of locals that have never been assigned
+- assignments to undeclared names in top-level / interpreter scope
+- reads of environment variables (`~foo`) that are never assigned
+  anywhere in the file — catches the common nil-from-undefined-envir-var
+  bug. Automatically disabled for files that do dynamic env manipulation
+  (`envirPut`, `currentEnvironment.put`, ...) since those can't be
+  tracked statically
+- assignments to non-assignable targets, e.g. `5 = x` or `"hi" = 2`
+- unreachable code after a `^return` statement
+- assignment used as the condition of an `if(...)` — almost always a
+  `==`-vs-`=` typo
+- mixing `;` and `,` inside an array literal:
+  `[1, 2; 3, 4]` actually evaluates to `[1, 3, 4]` in sclang and is
+  almost always a typo
+- duplicate keys in dict / event literals:
+  `(freq: 440, freq: 880)` silently drops the first value
+- `Pbind` / `Pmono` / `Pbindf` called with an odd number of positional
+  key-value arguments (handles the fact that `Pmono` and `Pbindf`
+  take a leading non-pair arg; splat calls like `Pbind(*pairs)` are
+  correctly ignored)
+- unknown class names
+- extending an unknown class (`+ Foo { ... }`)
+- unknown methods on a statically-known receiver class
+  (`Class.staticMethod`, literals like `"foo".bar`, `this.bar`,
+  `super.bar`)
+- too many positional arguments / unknown keyword arguments to a method
+  whose receiver is known
+- calling a getter as if it were a setter:
+  `c.alpha(0.3)` when `c.alpha = 0.3` was meant
+- a method call passing a String / Symbol / Char / Function literal
+  where the parameter is declared numeric — `SinOsc.ar("asd")`,
+  `Env.new([0, 1, 0], \lin)`, etc. The check consults the actual method
+  definition in the dumped class library: a parameter is only required
+  to be numeric if its declared default is a number. So
+  `SinOsc.ar("asd")` fires (`freq` defaults to `440`) but
+  `ControlSpec.new(0, 1, \exp)` and `SendReply.kr(trig, \cmdName)`
+  don't — `warp` defaults to `\lin` and `cmdName` to `'/reply'`, so the
+  library itself says those parameters accept symbols. Runs on every
+  class- and instance-method call with known metadata, not just UGens.
+- every "unknown / undefined" warning comes with a "did you mean?"
+  suggestion — unknown class, unknown method, undefined variable,
+  undefined environment variable
 
-- **Medium rules** — using a one-time class-library dump:
-  - unknown class names
-  - unknown methods on a statically-known receiver class
-    (`Class.staticMethod`, literals like `"foo".bar`, `this.bar`,
-    `super.bar`)
-  - too many positional arguments / unknown keyword arguments to a method
-    whose receiver is known
-  - extending an unknown class (`+ Foo { ... }`)
-  - calling a getter as if it were a setter:
-    `c.alpha(0.3)` when `c.alpha = 0.3` was meant
-  - mixing `;` and `,` inside an array literal:
-    `[1, 2; 3, 4]` actually evaluates to `[1, 3, 4]` in sclang and is
-    almost always a typo
-  - a method call passing a String / Symbol / Char / Function literal
-    where the parameter is declared numeric — `SinOsc.ar("asd")`,
-    `Env.new([0, 1, 0], \lin)`, etc. The check consults the actual method
-    definition in the dumped class library: a parameter is only required
-    to be numeric if its declared default is a number. So
-    `SinOsc.ar("asd")` fires (`freq` defaults to `440`) but
-    `ControlSpec.new(0, 1, \exp)` and `SendReply.kr(trig, \cmdName)`
-    don't — `warp` defaults to `\lin` and `cmdName` to `'/reply'`, so the
-    library itself says those parameters accept symbols. Runs on every
-    class- and instance-method call with known metadata, not just UGens.
-  - assignment used as the condition of an `if(...)` — almost always a
-    `==`-vs-`=` typo
-  - unreachable code after a `^return` statement
-  - duplicate keys in dict / event literals:
-    `(freq: 440, freq: 880)` silently drops the first value
-  - `Pbind` / `Pmono` / `Pbindf` called with an odd number of positional
-    key-value arguments (handles the fact that `Pmono` and `Pbindf`
-    take a leading non-pair arg; splat calls like `Pbind(*pairs)` are
-    correctly ignored)
-  - every "unknown / undefined" warning now comes with a "did you mean?"
-    suggestion — unknown class, unknown method, undefined variable,
-    undefined environment variable
-
-The medium-difficulty rules need a JSON dump of the running class library —
-generated once with `sclang` itself — because sclang has no static type
-information and the linter otherwise can't tell whether a method exists.
+Rules that reason about classes and methods (unknown class, unknown
+method, keyword / arity / arg-type checks, getter-vs-setter) need a JSON
+dump of the running class library — generated once with `sclang` itself —
+because sclang has no static type information and the linter otherwise
+can't tell whether a method exists. You can run without the dump; those
+rules simply get disabled.
 
 ## Install
 
@@ -76,8 +78,9 @@ This installs two scripts:
 
 ## Generate the class library dump
 
-The medium rules need to know what classes and methods exist. Run this once
-(and re-run it whenever you install/remove a Quark or class extension):
+The class-library-aware rules need to know what classes and methods exist.
+Run this once (and re-run it whenever you install/remove a Quark or class
+extension):
 
 ```sh
 sclang scripts/dump_class_library.scd
@@ -94,7 +97,8 @@ Re-run the dump after you install a Quark, drop in a new class file, or
 bump SuperCollider — the linter only knows about classes that were present
 the last time you dumped.
 
-You can run sclang-lint without the dump — it just disables the medium rules.
+You can run sclang-lint without the dump — it just disables the
+class-library-aware rules.
 
 ## CLI usage
 
@@ -201,34 +205,6 @@ end
 lspconfig.sclang_lint.setup({})
 ```
 
-## Other editors
-
-`sclang-lint-server` is a vanilla LSP server, so it works with any LSP client.
-
-- **VS Code**: a thin extension that runs `sclang-lint-server` for `*.sc`
-  / `*.scd` files (similar to other language extensions).
-- **Helix**: add to `~/.config/helix/languages.toml`:
-
-  ```toml
-  [language-server.sclang-lint]
-  command = "sclang-lint-server"
-
-  [[language]]
-  name = "supercollider"
-  scope = "source.supercollider"
-  file-types = ["sc", "scd"]
-  language-servers = ["sclang-lint"]
-  ```
-
-- **Emacs (eglot)**:
-
-  ```elisp
-  (with-eval-after-load 'eglot
-    (add-to-list 'eglot-server-programs
-                 '((sclang-mode supercollider-mode)
-                   . ("sclang-lint-server"))))
-  ```
-
 ## What this can't do
 
 sclang is fully dynamic. Anything that depends on inferring the type of a
@@ -273,7 +249,7 @@ sclang_lint/
   ast.py      — AST node definitions
   parser.py   — hand-rolled recursive descent parser, with error recovery
   symbols.py  — class library JSON loader
-  rules.py    — lint rules (easy + medium)
+  rules.py    — lint rules
   cli.py      — sclang-lint command line entry point
   lsp.py      — sclang-lint-server LSP entry point (pygls)
 scripts/

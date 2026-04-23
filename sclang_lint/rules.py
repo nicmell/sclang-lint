@@ -227,10 +227,41 @@ class _Linter:
         assert self._scope is not None
         sym = self._scope.lookup(name)
         if sym is None:
+            self._report_undefined_write(name, span)
             return None
+        # Assignment counts as a reference — a variable that's declared and
+        # written to shouldn't be reported as unused. (Dead-store detection,
+        # i.e. "assigned but never read", is a separate concern we don't do.)
+        sym.used = True
         sym.written = True
         sym.initialized = True
         return sym
+
+    def _report_undefined_write(self, name: str, span: Span) -> None:
+        if name in PSEUDOVAR_NAMES:
+            return
+        # Inside a class method, a bare name can be an instvar / classvar /
+        # implicit-receiver setter; we can't tell without full resolution.
+        if self._method_class_stack:
+            return
+        # sclang pre-declares a..z as Interpreter instance vars.
+        if len(name) == 1 and "a" <= name <= "z":
+            return
+        if self.lib.has_class(name):
+            return
+        pool: set[str] = set()
+        s = self._scope
+        while s is not None:
+            pool.update(s.symbols.keys())
+            s = s.parent
+        pool.update(self._envir_assigned)
+        suggestion = self._did_you_mean(name, pool)
+        self._diag(
+            span,
+            f"assignment to undefined variable '{name}'" + suggestion,
+            code="undefined-var",
+            severity="warning",
+        )
 
     # --- entry point ----------------------------------------------------------
 
