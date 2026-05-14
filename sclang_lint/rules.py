@@ -695,10 +695,13 @@ class _Linter:
         if e.selector != "if":
             return
         cond: Expr | None = None
-        if e.args:
-            cond = e.args[0]
-        elif e.receiver is not None:
+        if e.receiver is not None:
+            # receiver-form `cond.if({...}, {...})` — the condition is the
+            # receiver; the args are the branch functions.
             cond = e.receiver
+        elif e.args:
+            # implicit-receiver form `if(cond, {...}, {...})`.
+            cond = e.args[0]
         if cond is None:
             return
         while isinstance(cond, Paren):
@@ -725,6 +728,15 @@ class _Linter:
             self._lint_block(b)
 
         if not self.check_methods or not self.lib.classes:
+            return
+
+        # `if` is a compiler-inlined control structure: `cond.if({...}, {...})`
+        # is dispatched specially regardless of the receiver's type, and the
+        # class-library definitions are unreliable for it (`Boolean:if` is an
+        # abstract 0-arg stub, while `True:if`/`False:if` carry the real 2-arg
+        # signature). Running arity / arg-type checks against those produces
+        # bogus warnings, so skip method checks for it entirely.
+        if e.selector == "if":
             return
 
         # Implicit-receiver call `name(...)` — could be a local function value,

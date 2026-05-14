@@ -2,7 +2,7 @@
 
 A static linter and Language Server for SuperCollider's `sclang`.
 
-It hand-rolls a lexer + parser for sclang (no sclang process needed at lint
+It implements a lexer + parser for sclang (no sclang process needed at lint
 time), walks the AST, and emits diagnostics for the kinds of bugs you'd
 expect from a linter:
 
