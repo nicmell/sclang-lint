@@ -116,6 +116,17 @@ class ClassLibrary:
                 return True
         return False
 
+    def is_namespace(self, class_name: str) -> bool:
+        """True if `class_name` is unknown, or if it and its ancestors below
+        Object define no instance methods and no instance variables: a class
+        that holds only class methods."""
+        for cls in self._mro(class_name):
+            if cls.name == "Object":
+                break
+            if cls.inst_methods or cls.inst_vars:
+                return False
+        return True
+
     def class_uses_dnu(self, class_name: str, is_class_side: bool) -> bool:
         """True if `class_name` (or any ancestor *except* Object) overrides
         `doesNotUnderstand`, meaning method calls on it can be dispatched

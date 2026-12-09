@@ -149,13 +149,17 @@ class _Linter:
         assert self._scope is not None
         scope = self._scope
         self._scope = scope.parent
+        args = [sym for sym in scope.symbols.values() if sym.kind == "arg"]
+        last_read = max((i for i, sym in enumerate(args) if sym.used), default=0)
+        # sclang has no name for an unused argument (`_x` lexes as a primitive),
+        # so an argument before the last read one keeps its position.
+        placeholders = {sym.name for sym in args[:last_read]}
         # report unused locals/args declared at this scope
         for sym in scope.symbols.values():
             if sym.used:
                 continue
             if sym.kind == "arg":
-                # Conventional: ignore single-underscore or names starting with `_`
-                if sym.name.startswith("_"):
+                if sym.name in placeholders:
                     continue
                 self._diag(
                     sym.decl_span,
@@ -772,6 +776,8 @@ class _Linter:
         if isinstance(recv, PseudoVar) and self._method_class_stack:
             cls, is_class = self._method_class_stack[-1]
             if recv.name == "this":
+                if not self.lib.has_class(cls):
+                    return
                 if not self._dispatch_known(cls, e.selector, is_class_recv=is_class):
                     self._warn_unknown_method(e.selector, e.selector_span, cls, is_class)
                 else:
@@ -841,7 +847,7 @@ class _Linter:
             # (`X.new`, `X.default`, `X.local`, `X.read`, ...) usually returns
             # an instance of `X`. This is the dominant sclang convention and
             # catches chains like `Server.default.someMethod`.
-            if isinstance(e.receiver, ClassName):
+            if isinstance(e.receiver, ClassName) and not self.lib.is_namespace(e.receiver.name):
                 return e.receiver.name
         if isinstance(e, Paren):
             return self._guess_receiver_class(e.inner)

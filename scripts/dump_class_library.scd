@@ -5,7 +5,7 @@
 //
 //     sclang scripts/dump_class_library.scd
 //
-// Output goes to ~/.config/SuperCollider/sclang-lint/classlib.json by default;
+// Output goes to sclang-lint/classlib.json in Platform.userConfigDir by default;
 // override with the SCLANG_LINT_CLASSLIB environment variable.
 //
 // NOTE: top-level statements only — do NOT wrap in `( ... )`, sclang would
