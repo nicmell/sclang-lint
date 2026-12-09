@@ -40,6 +40,11 @@ class UnknownMethodTest(unittest.TestCase):
         source = "Foo {\n\tbar { ^this.baz }\n}\n"
         self.assertEqual(messages(source, library([]), "unknown-method"), [])
 
+    def test_a_call_on_the_result_of_a_class_with_only_class_methods_is_not_reported(self):
+        objects = {"name": "Objects", "parent": "Object", "classMethods": [{"name": "document", "argNames": ["this", "uri"]}]}
+        source = '(\nObjects.document("x").quuid;\n)\n'
+        self.assertEqual(messages(source, library([objects]), "unknown-method"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

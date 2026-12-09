@@ -847,7 +847,7 @@ class _Linter:
             # (`X.new`, `X.default`, `X.local`, `X.read`, ...) usually returns
             # an instance of `X`. This is the dominant sclang convention and
             # catches chains like `Server.default.someMethod`.
-            if isinstance(e.receiver, ClassName):
+            if isinstance(e.receiver, ClassName) and not self.lib.is_namespace(e.receiver.name):
                 return e.receiver.name
         if isinstance(e, Paren):
             return self._guess_receiver_class(e.inner)
