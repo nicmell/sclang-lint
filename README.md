@@ -86,8 +86,10 @@ extension):
 sclang scripts/dump_class_library.scd
 ```
 
-That writes `~/.config/SuperCollider/sclang-lint/classlib.json`. Override
-the destination with the `SCLANG_LINT_CLASSLIB` environment variable.
+That writes `sclang-lint/classlib.json` in sclang's `Platform.userConfigDir`:
+`~/Library/Application Support/SuperCollider` on macOS, `~/.config/SuperCollider`
+on Linux. Override the destination with the `SCLANG_LINT_CLASSLIB` environment
+variable.
 
 The dump uses `Class.allClasses` from a normally-started sclang, so it
 **includes everything that's in your live class library**: the standard
@@ -254,4 +256,6 @@ sclang_lint/
   lsp.py      — sclang-lint-server LSP entry point (pygls)
 scripts/
   dump_class_library.scd  — generates the class library JSON
+tests/
+  test_rules.py           — rule tests: python -m unittest discover -s tests
 ```
