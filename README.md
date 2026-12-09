@@ -223,7 +223,7 @@ accepted, so dynamic-dispatch idioms don't pollute your diagnostics.
 | `var-not-at-top`    | error    | `var` declaration after the first statement in a block  |
 | `duplicate-decl`    | error    | duplicate variable / argument in the same scope         |
 | `invalid-assign`    | warning  | assignment target the parser didn't understand          |
-| `unused-arg`        | warning  | argument is never read; prefix with `_` to suppress     |
+| `unused-arg`        | warning  | argument is never read, and no argument after it is read |
 | `unused-var`        | warning  | local variable is never read                            |
 | `shadowed`          | warning  | a name shadows the same name in an outer scope          |
 | `read-before-write` | warning  | local read before being assigned                         |

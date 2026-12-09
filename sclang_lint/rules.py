@@ -149,13 +149,17 @@ class _Linter:
         assert self._scope is not None
         scope = self._scope
         self._scope = scope.parent
+        args = [sym for sym in scope.symbols.values() if sym.kind == "arg"]
+        last_read = max((i for i, sym in enumerate(args) if sym.used), default=0)
+        # sclang has no name for an unused argument (`_x` lexes as a primitive),
+        # so an argument before the last read one keeps its position.
+        placeholders = {sym.name for sym in args[:last_read]}
         # report unused locals/args declared at this scope
         for sym in scope.symbols.values():
             if sym.used:
                 continue
             if sym.kind == "arg":
-                # Conventional: ignore single-underscore or names starting with `_`
-                if sym.name.startswith("_"):
+                if sym.name in placeholders:
                     continue
                 self._diag(
                     sym.decl_span,
