@@ -776,6 +776,8 @@ class _Linter:
         if isinstance(recv, PseudoVar) and self._method_class_stack:
             cls, is_class = self._method_class_stack[-1]
             if recv.name == "this":
+                if not self.lib.has_class(cls):
+                    return
                 if not self._dispatch_known(cls, e.selector, is_class_recv=is_class):
                     self._warn_unknown_method(e.selector, e.selector_span, cls, is_class)
                 else:

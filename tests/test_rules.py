@@ -35,5 +35,11 @@ class UnusedArgumentTest(unittest.TestCase):
         self.assertEqual(messages(source, ClassLibrary(), "unused-arg"), ["unused argument 'extra'"])
 
 
+class UnknownMethodTest(unittest.TestCase):
+    def test_a_this_call_in_a_class_missing_from_the_library_is_not_reported(self):
+        source = "Foo {\n\tbar { ^this.baz }\n}\n"
+        self.assertEqual(messages(source, library([]), "unknown-method"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
